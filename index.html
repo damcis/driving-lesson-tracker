@@ -189,11 +189,11 @@ const GOOD_CONT=[
   (n,l)=>`${n} was also on point with ${l}.`,
 ];
 const PRACTICE_FIRST=[
-  (n,l)=>`${l} could use a bit more practice — totally normal at this stage, ${n}.`,
+  (n,l)=>`${l} still need more practice, ${n}.`,
   (n,l)=>`Let's keep working on ${l} next lesson.`,
   (n,l)=>`${n} should spend a little extra time on ${l} going forward.`,
-  (n,l)=>`A bit more practice with ${l} and ${n} will be set.`,
-  (n,l)=>`Need to tighten up ${l} a little — nothing major, just keep at it.`,
+  (n,l)=>`${n} needs more practice with ${l} before these are consistent.`,
+  (n,l)=>`Need to tighten up ${l} — there's still work to do on these.`,
   (n,l)=>`${l} were a little off today but improved as the lesson went on — keep practicing those.`,
 ];
 const PRACTICE_CONT=[
@@ -204,8 +204,8 @@ const PRACTICE_CONT=[
   (n,l)=>`Let's also work on ${l} next time.`,
 ];
 const CLOSERS_STRONG=["Great lesson today!","Nice work — keep it up!","You've got this!","Really solid session overall.","Great job today!"];
-const CLOSERS_MIXED=["Good lesson overall — just keep working on those few things and you'll be set.","Solid effort today, just a couple things to tighten up next time.","Nice progress — let's keep building on this next lesson.","Overall a good session — just keep practicing those areas above."];
-const CLOSERS_PRACTICE=["Nothing to worry about — this is all part of the process. Keep at it!","Everyone needs work on something — you'll get there with practice.","Keep practicing these and they'll click before you know it."];
+const CLOSERS_MIXED=["Good lesson overall — there are still a few things above that need more work.","Solid effort today, just a couple things to tighten up next time.","Nice progress — let's keep building on this next lesson.","Overall a good session — just keep practicing those areas above."];
+const CLOSERS_PRACTICE=["There's still work to do on these — keep practicing before the next lesson.","These are the areas that need the most attention right now, so keep working on them.","Keep practicing these and we'll check on them again next lesson."];
 
 // ── Themes ────────────────────────────────────────────────────────────────────
 const DARK={bg:"#0f1923",card:"#1a2e40",cardDark:"#152535",border:"#253d52",borderKudos:"#3a5a2a",borderArea:"#2a3a5a",text:"#dce8f0",textMuted:"#a0bdd0",blue:"#5a8fa8",amber:"#e8a020",amberDark:"#c87d10",green:"#2ea86e",greenAlt:"#27ae60",greenLight:"#4ec98a",kudos:"#7ecf5a",kudosBg:"#2a5a1a",area:"#7ab0e0",areaBg:"#1a2a4a",addBtn:"#1e4a8a",inputBorder:"#2a4a62",rowBorder:"#1e3347",modalBg:"#1a2e40",modalHeader:"#152535"};
@@ -434,7 +434,7 @@ function DrivingTracker() {
   const copyToClipboard = async () => {
     const essay=buildOutput();
     const needsPractice=skills.filter(s=>s.status==="practice").map(s=>s.name);
-    const data={studentName:studentName.trim(),needsPractice};
+    const data={studentName:studentName.trim(),needsPractice,areas:selectedAreas};
     const text=`${essay}\n\n###SKILLS_DATA###\n${JSON.stringify(data)}`;
     try{await navigator.clipboard.writeText(text);}
     catch{const el=document.createElement("textarea");el.value=text;document.body.appendChild(el);el.select();document.execCommand("copy");document.body.removeChild(el);}

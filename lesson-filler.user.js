@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Frisco lesson filler (TDS portal)
 // @namespace    https://damcis.github.io/driving-lesson-tracker/
-// @version      0.1.0
+// @version      0.2.0
 // @description  Fills in the in-car evaluation and lesson notes on the TDS staff portal from the summary copied in the Driving Lesson Tracker app.
 // @match        https://www.tdsm.app/StaffMobile/*
 // @match        https://tdsm.app/StaffMobile/*
@@ -69,6 +69,15 @@
   // Needs work / Good / Excellent scale
   const RATING_SKILLS = ['Attitude', 'Comfort Level'];
 
+  // Skills that only count when the matching area was driven. If the area
+  // wasn't driven (and the skill isn't marked practice) they're left alone,
+  // i.e. they stay "Did Not Cover".
+  const AREA_SKILLS = {
+    'Highway': ['Freeways', 'Merging', 'Passing'],
+    'Practice Test': ['Backing in a Straight Line', 'Parallel Parking'],
+    'Traffic Circles': ['Traffic Circles'],
+  };
+
   // ------------------------------------------------------------- helpers
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const norm = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -90,17 +99,35 @@
     },
   };
 
+  // Text that has passed through a notes app / messenger often comes back with
+  // curly quotes; straighten them before reading the data block.
+  const SMART = { '\u201c': '"', '\u201d': '"', '\u201e': '"', '\u201f': '"', '\u00ab': '"', '\u00bb': '"', '\u2018': "'", '\u2019': "'", '\u00a0': ' ' };
+  const unsmart = (s) => s.replace(/[\u201c\u201d\u201e\u201f\u00ab\u00bb\u2018\u2019\u00a0]/g, (c) => SMART[c]);
+
   function parseClip(text) {
     if (!text || !text.includes(MARKER)) return null;
     const i = text.indexOf(MARKER);
+    const block = unsmart(text.slice(i + MARKER.length)).trim();
+    let d = null;
     try {
-      const d = JSON.parse(text.slice(i + MARKER.length).trim());
-      return {
-        essay: text.slice(0, i).trim(),
-        studentName: String(d.studentName || ''),
-        needsPractice: (d.needsPractice || []).map(String),
+      d = JSON.parse(block);
+    } catch (e) { // last resort: pull the two fields out by hand
+      const name = block.match(/"studentName"\s*:\s*"([^"]*)"/);
+      const arr = block.match(/"needsPractice"\s*:\s*\[([\s\S]*?)\]/);
+      const ar = block.match(/"areas"\s*:\s*\[([\s\S]*?)\]/);
+      if (!name && !arr) return null;
+      d = {
+        studentName: name ? name[1] : '',
+        needsPractice: arr ? (arr[1].match(/"([^"]*)"/g) || []).map((q) => q.slice(1, -1)) : [],
       };
-    } catch (e) { return null; }
+      if (ar) d.areas = (ar[1].match(/"([^"]*)"/g) || []).map((q) => q.slice(1, -1));
+    }
+    return {
+      essay: text.slice(0, i).trim(),
+      studentName: String(d.studentName || ''),
+      needsPractice: (d.needsPractice || []).map(String),
+      areas: Array.isArray(d.areas) ? d.areas.map(String) : null,
+    };
   }
 
   // ----------------------------------------------------- reading the page
@@ -183,20 +210,30 @@
     return input ? input.checked : true;
   }
 
-  function fillSkills(needsSet) {
+  // The option to pick for a skill, or null to leave it alone.
+  function skillTarget(name, needsSet, areasSet) {
+    const k = norm(name);
+    if (RATING_SKILLS.includes(name)) return needsSet.has(k) ? 'Needs work' : 'Good';
+    if (needsSet.has(k)) return 'Needs Improvement'; // marked practice: always say so
+    const gates = Object.keys(AREA_SKILLS).filter((a) => AREA_SKILLS[a].some((x) => norm(x) === k));
+    if (gates.length && !gates.some((a) => areasSet.has(norm(a)))) return null;
+    return 'Met Standards';
+  }
+
+  function fillSkills(needsSet, areasSet) {
     let done = 0;
     const missed = [];
+    const left = [];
     for (const name of [...STANDARD_SKILLS, ...RATING_SKILLS]) {
-      const rating = RATING_SKILLS.includes(name);
-      const needs = needsSet.has(norm(name));
-      const option = rating ? (needs ? 'Needs work' : 'Good') : (needs ? 'Needs Improvement' : 'Met Standards');
+      const option = skillTarget(name, needsSet, areasSet || new Set());
+      if (option === null) { left.push(name); continue; }
       const idx = indexTexts(); // fresh each time in case the page re-renders
       const li = firstVisible(idx, norm(ALIASES[name] || name));
       const oi = li < 0 ? -1 : firstVisible(idx, norm(option), li, 8);
       if (oi < 0) { missed.push(name); continue; }
       if (chooseOption(idx[oi].el)) done++; else missed.push(name);
     }
-    return { done, missed };
+    return { done, missed, left };
   }
 
   function fillNotes(essay) {
@@ -339,10 +376,13 @@
       }
     }
     const needs = new Set(rec.needsPractice.map(norm));
-    const { done, missed } = fillSkills(needs);
+    const areas = new Set((rec.areas || []).map(norm));
+    const { done, missed, left } = fillSkills(needs, areas);
     const noted = fillNotes(rec.essay);
     let msg = `Done: set ${done} skills` + (noted ? ' and pasted the notes.' : '.');
     if (!noted) msg += ' I couldn’t find the Lesson Notes box - paste them by hand.';
+    if (left.length) msg += ` Left alone (area not driven): ${left.join(', ')}.`;
+    if (rec.areas == null) msg += ' (This summary had no areas-driven info - update the app.)';
     if (missed.length) msg += ` Set by hand: ${missed.join(', ')}.`;
     msg += ' Check everything, then tap COMPLETE LESSON yourself.';
     return { state: 'done', message: msg };
@@ -468,7 +508,7 @@
   }
 
   if (T) {
-    T.api = { parseClip, fillSkills, fillNotes, begin, advance, norm, tokensOf, store, PENDING_KEY, say, init };
+    T.api = { parseClip, skillTarget, fillSkills, fillNotes, begin, advance, norm, tokensOf, store, PENDING_KEY, say, init };
   }
   if (!T || !T.manualInit) init();
 })();
