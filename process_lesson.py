@@ -94,6 +94,30 @@ def normalize(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
+# Skills that only count when the matching area was driven. If the area
+# wasn't driven (and the skill isn't marked practice) they're left alone,
+# i.e. they stay "Did Not Cover" on the portal.
+AREA_SKILLS = {
+    "Highway": ["Freeways", "Merging", "Passing"],
+    "Practice Test": ["Backing in a Straight Line", "Parallel Parking"],
+    "Traffic Circles": ["Traffic Circles"],
+}
+
+
+def skill_target(name: str, needs_practice: set, areas: set):
+    """The option to pick for `name`, or None to leave it alone.
+    `needs_practice` and `areas` hold normalize()d names."""
+    k = normalize(name)
+    if name in RATING_SKILLS:
+        return "Needs work" if k in needs_practice else "Good"
+    if k in needs_practice:  # you marked it practice: always say so
+        return "Needs Improvement"
+    gates = [a for a, skills in AREA_SKILLS.items() if k in {normalize(x) for x in skills}]
+    if gates and not any(normalize(a) in areas for a in gates):
+        return None
+    return "Met Standards"
+
+
 def key(expr: str) -> str:
     """XPath: lowercase `expr` and drop spaces/punctuation, so
     'Braking control' and 'Braking Control' compare equal."""
@@ -112,6 +136,35 @@ ACTION_COND = (
 )
 
 
+# Smart-quote autocorrect (phone keyboards, notes apps, clipboard sync...) can
+# turn the data block's straight quotes into curly ones. Undo that first.
+_SMART = {
+    0x201C: '"', 0x201D: '"', 0x201E: '"', 0x201F: '"',
+    0x00AB: '"', 0x00BB: '"', 0x2018: "'", 0x2019: "'", 0x00A0: " ",
+}
+
+
+def parse_data_block(block: str) -> dict:
+    block = block.translate(_SMART).strip()
+    try:
+        return json.loads(block)
+    except json.JSONDecodeError:
+        pass
+    # Last resort: pull the two fields out by hand.
+    name = re.search(r'"studentName"\s*:\s*"([^"]*)"', block)
+    needs = re.search(r'"needsPractice"\s*:\s*\[(.*?)\]', block, re.S)
+    if not (name or needs):
+        raise ValueError("couldn't read the skills data after ###SKILLS_DATA###")
+    areas = re.search(r'"areas"\s*:\s*\[(.*?)\]', block, re.S)
+    out = {
+        "studentName": name.group(1) if name else "",
+        "needsPractice": re.findall(r'"([^"]*)"', needs.group(1)) if needs else [],
+    }
+    if areas:
+        out["areas"] = re.findall(r'"([^"]*)"', areas.group(1))
+    return out
+
+
 def read_clipboard():
     clip = pyperclip.paste()
     marker = "###SKILLS_DATA###"
@@ -121,9 +174,22 @@ def read_clipboard():
             "(no ###SKILLS_DATA### block found). Copy the summary again."
         )
     essay, data_block = clip.split(marker, 1)
-    data = json.loads(data_block.strip())
-    return essay.strip(), data["studentName"], set(
-        normalize(s) for s in data["needsPractice"]
+    try:
+        data = parse_data_block(data_block)
+    except ValueError as e:
+        sys.exit(f"Clipboard problem: {e}. Copy the summary again.")
+    areas = data.get("areas")
+    if areas is None:
+        print(
+            "Note: this summary has no 'areas driven' info (older app version?), "
+            "so Highway / Practice Test / Traffic Circles skills will be left alone."
+        )
+        areas = []
+    return (
+        essay.strip(),
+        data.get("studentName", ""),
+        set(normalize(s) for s in data.get("needsPractice", [])),
+        set(normalize(a) for a in areas),
     )
 
 
@@ -269,7 +335,7 @@ def skill_xpath(label: str, option: str) -> str:
     )
 
 
-async def set_skills(page, needs_practice: set):
+async def set_skills(page, needs_practice: set, areas: set):
     step("Waiting for the evaluation checklist")
     if not await checklist_visible(page, SLOW):
         raise RuntimeError(
@@ -278,16 +344,12 @@ async def set_skills(page, needs_practice: set):
         )
 
     step("Setting the skills")
-    done, missed = 0, []
+    done, missed, left = 0, [], []
     for name in STANDARD_SKILLS + RATING_SKILLS:
-        if name in RATING_SKILLS:
-            target = "Needs work" if normalize(name) in needs_practice else "Good"
-        else:
-            target = (
-                "Needs Improvement"
-                if normalize(name) in needs_practice
-                else "Met Standards"
-            )
+        target = skill_target(name, needs_practice, areas)
+        if target is None:  # area not driven: leave it as Did Not Cover
+            left.append(name)
+            continue
         loc = page.locator(skill_xpath(SKILL_ALIASES.get(name, name), target))
         if await loc.count() == 0:
             missed.append(name)
@@ -298,6 +360,8 @@ async def set_skills(page, needs_practice: set):
         except PWTimeout:
             missed.append(name)
     print(f"   set {done} skills")
+    if left:
+        print("   left alone (area not driven): " + ", ".join(left))
     if missed:
         print("   couldn't set (please do these by hand): " + ", ".join(missed))
 
@@ -308,7 +372,7 @@ async def paste_notes(page, essay: str):
 
 
 async def main():
-    essay, student_name, needs_practice = read_clipboard()
+    essay, student_name, needs_practice, areas = read_clipboard()
     print(f"Processing lesson for: {student_name}")
 
     async with async_playwright() as p:
@@ -320,7 +384,7 @@ async def main():
             await open_process_menu(page, student_name)
             await press_process_button(page)
             await choose_evaluation(page)
-            await set_skills(page, needs_practice)
+            await set_skills(page, needs_practice, areas)
             await paste_notes(page, essay)
             print("\nDone filling the form. Review it in the browser, then")
             print("click 'Complete Lesson (Send Email)' yourself when ready.")
